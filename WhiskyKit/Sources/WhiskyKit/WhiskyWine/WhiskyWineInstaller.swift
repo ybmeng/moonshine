@@ -71,7 +71,7 @@ public class WhiskyWineInstaller {
             let versionPlist = libraryFolder
                 .appending(path: "WhiskyWineVersion")
                 .appendingPathExtension("plist")
-            let versionInfo = WhiskyWineVersion(version: SemanticVersion(11, 2, 0))
+            let versionInfo = WhiskyWineVersion(version: SemanticVersion(11, 10, 0))
             let encoder = PropertyListEncoder()
             encoder.outputFormat = .xml
             let data = try encoder.encode(versionInfo)
@@ -84,8 +84,11 @@ public class WhiskyWineInstaller {
         }
     }
 
-    /// Patches winemac.so to enable OpenGL 3.2+ context creation for SDL3-based games.
-    /// Changes byte at offset 0x329fb from 0x74 (JE) to 0xEB (JMP).
+    /// Patches winemac.so so OpenGL 3.2+ core contexts are accepted even when the app does not
+    /// request the forward-compatible flag (winemac.drv otherwise rejects them with
+    /// ERROR_INVALID_VERSION_ARB). Flips the `test al,al; je` guard to an unconditional jump
+    /// (0x319cb: 0x74 JE -> 0xEB JMP). Offset is for the pinned 11.10 build; on other builds the
+    /// guard below skips it safely.
     private static func applyOpenGLPatch() {
         let winemacPath = libraryFolder
             .appending(path: "Wine")
@@ -103,7 +106,7 @@ public class WhiskyWineInstaller {
             let fileHandle = try FileHandle(forUpdating: winemacPath)
             defer { fileHandle.closeFile() }
 
-            let patchOffset: UInt64 = 0x329fb
+            let patchOffset: UInt64 = 0x319cb
             fileHandle.seek(toFileOffset: patchOffset)
 
             guard let currentByte = fileHandle.readData(ofLength: 1).first else {
@@ -134,41 +137,7 @@ public class WhiskyWineInstaller {
     }
 
     public static func shouldUpdateWhiskyWine() async -> (Bool, SemanticVersion) {
-        let versionPlistURL = "https://data.getwhisky.app/Wine/WhiskyWineVersion.plist"
-        let localVersion = whiskyWineVersion()
-
-        var remoteVersion: SemanticVersion?
-
-        if let remoteUrl = URL(string: versionPlistURL) {
-            remoteVersion = await withCheckedContinuation { continuation in
-                URLSession(configuration: .ephemeral).dataTask(with: URLRequest(url: remoteUrl)) { data, _, error in
-                    do {
-                        if error == nil, let data = data {
-                            let decoder = PropertyListDecoder()
-                            let remoteInfo = try decoder.decode(WhiskyWineVersion.self, from: data)
-                            let remoteVersion = remoteInfo.version
-
-                            continuation.resume(returning: remoteVersion)
-                            return
-                        }
-                        if let error = error {
-                            print(error)
-                        }
-                    } catch {
-                        print(error)
-                    }
-
-                    continuation.resume(returning: nil)
-                }.resume()
-            }
-        }
-
-        if let localVersion = localVersion, let remoteVersion = remoteVersion {
-            if localVersion < remoteVersion {
-                return (true, remoteVersion)
-            }
-        }
-
+        // Disabled: the upstream feed serves the original Wine, which would replace our pinned build.
         return (false, SemanticVersion(0, 0, 0))
     }
 
